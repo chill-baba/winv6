@@ -1,0 +1,263 @@
+import { NextRequest, NextResponse } from "next/server";
+
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+export const maxDuration = 30;
+
+const DEFAULT_TARGET = "https://1win.in";
+
+function getTargetOrigin(): string {
+  const raw = process.env.TARGET_SITE_URL?.trim() || DEFAULT_TARGET;
+  return raw.replace(/\/+$/, "");
+}
+
+const STRIPPED_RESPONSE_HEADERS = new Set([
+  "x-frame-options",
+  "content-security-policy",
+  "content-security-policy-report-only",
+  "cross-origin-opener-policy",
+  "cross-origin-embedder-policy",
+  "referrer-policy",
+  "content-encoding",
+  "content-length",
+  "transfer-encoding",
+  "connection",
+  "keep-alive",
+]);
+
+function buildProxyShimScript(targetOrigin: string): string {
+  const host = targetOrigin.replace(/^https?:\/\//i, "");
+  const targetHosts = JSON.stringify([`https://${host}`, `http://${host}`]);
+  return `<script>
+(function(){
+  var PREFIX = "/api/proxy";
+  var TARGET_HOSTS = ${targetHosts};
+  var LOCAL_BYPASS = ["/_next/", "/api/proxy", "/api/admin", "/api/leads", "/admin", "/items", "/about", "/contact"];
+
+  function rewriteUrl(input) {
+    if (typeof input !== "string") return input;
+    for (var i = 0; i < TARGET_HOSTS.length; i++) {
+      if (input.indexOf(TARGET_HOSTS[i]) === 0) {
+        var rest = input.slice(TARGET_HOSTS[i].length) || "/";
+        return PREFIX + (rest.charAt(0) === "/" ? rest : "/" + rest);
+      }
+    }
+    if (input.indexOf("/") === 0 && input.indexOf("//") !== 0) {
+      for (var j = 0; j < LOCAL_BYPASS.length; j++) {
+        if (input.indexOf(LOCAL_BYPASS[j]) === 0) return input;
+      }
+      return PREFIX + input;
+    }
+    return input;
+  }
+
+  var origFetch = window.fetch;
+  if (origFetch) {
+    window.fetch = function(resource, init) {
+      if (typeof resource === "string") {
+        resource = rewriteUrl(resource);
+      } else if (resource && typeof Request !== "undefined" && resource instanceof Request) {
+        var nextUrl = rewriteUrl(resource.url);
+        if (nextUrl !== resource.url) {
+          resource = new Request(nextUrl, resource);
+        }
+      }
+      return origFetch.call(this, resource, init);
+    };
+  }
+
+  if (typeof XMLHttpRequest !== "undefined") {
+    var origOpen = XMLHttpRequest.prototype.open;
+    XMLHttpRequest.prototype.open = function(method, url) {
+      var args = Array.prototype.slice.call(arguments);
+      if (typeof url === "string") {
+        args[1] = rewriteUrl(url);
+      }
+      return origOpen.apply(this, args);
+    };
+  }
+
+  if (typeof navigator !== "undefined" && navigator.sendBeacon) {
+    var origBeacon = navigator.sendBeacon.bind(navigator);
+    navigator.sendBeacon = function(url, data) {
+      return origBeacon(rewriteUrl(url), data);
+    };
+  }
+
+  if (typeof history !== "undefined") {
+    var origPush = history.pushState;
+    var origReplace = history.replaceState;
+    history.pushState = function(state, title, url) {
+      if (typeof url === "string") url = rewriteUrl(url);
+      return origPush.call(this, state, title, url);
+    };
+    history.replaceState = function(state, title, url) {
+      if (typeof url === "string") url = rewriteUrl(url);
+      return origReplace.call(this, state, title, url);
+    };
+  }
+})();
+</script>`;
+}
+
+function rewriteSetCookie(cookie: string, isHttps: boolean): string {
+  let updated = cookie
+    .replace(/;\s*domain=[^;]*/gi, "")
+    .replace(/;\s*partitioned\b/gi, "");
+
+  if (!isHttps) {
+    updated = updated
+      .replace(/;\s*secure\b/gi, "")
+      .replace(/;\s*samesite=none/gi, "; SameSite=Lax");
+  }
+
+  return updated;
+}
+
+function rewriteHtml(html: string, targetOrigin: string): string {
+  const host = targetOrigin.replace(/^https?:\/\//i, "");
+  const escapedHost = host.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  let result = html.replace(new RegExp(`https?:\\/\\/${escapedHost}`, "gi"), "/api/proxy");
+  const shim = buildProxyShimScript(targetOrigin);
+
+  if (/<head[^>]*>/i.test(result)) {
+    result = result.replace(/<head[^>]*>/i, (match) => `${match}${shim}`);
+  } else {
+    result = `${shim}${result}`;
+  }
+
+  return result;
+}
+
+async function handleProxy(
+  request: NextRequest,
+  context: { params: Promise<{ path?: string[] }> }
+): Promise<NextResponse> {
+  const targetOrigin = getTargetOrigin();
+  const { path } = await context.params;
+  const targetPath = path && path.length > 0 ? `/${path.join("/")}` : "/";
+  const search = request.nextUrl.search || "";
+  const targetUrl = `${targetOrigin}${targetPath}${search}`;
+
+  const forwardHeaders = new Headers();
+  request.headers.forEach((value, key) => {
+    const lower = key.toLowerCase();
+    if (
+      lower === "host" ||
+      lower === "connection" ||
+      lower === "content-length" ||
+      lower === "accept-encoding"
+    ) {
+      return;
+    }
+    if (lower === "origin") {
+      forwardHeaders.set("origin", targetOrigin);
+      return;
+    }
+    if (lower === "referer") {
+      forwardHeaders.set("referer", `${targetOrigin}/`);
+      return;
+    }
+    forwardHeaders.set(key, value);
+  });
+
+  const hasBody = !["GET", "HEAD"].includes(request.method.toUpperCase());
+  const body = hasBody ? await request.arrayBuffer() : undefined;
+
+  let upstream: Response;
+  try {
+    upstream = await fetch(targetUrl, {
+      method: request.method,
+      headers: forwardHeaders,
+      body: body && body.byteLength > 0 ? body : undefined,
+      redirect: "manual",
+    });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : "Failed to reach target site";
+    return NextResponse.json(
+      { error: "Proxy upstream error", message, targetUrl },
+      { status: 502 }
+    );
+  }
+
+  const responseHeaders = new Headers();
+  upstream.headers.forEach((value, key) => {
+    const lower = key.toLowerCase();
+    if (STRIPPED_RESPONSE_HEADERS.has(lower) || lower === "set-cookie") {
+      return;
+    }
+    if (lower === "location") {
+      if (value.startsWith(targetOrigin)) {
+        const rest = value.slice(targetOrigin.length) || "/";
+        responseHeaders.set("location", `/api/proxy${rest.startsWith("/") ? rest : `/${rest}`}`);
+        return;
+      }
+      if (value.startsWith("/")) {
+        responseHeaders.set("location", `/api/proxy${value}`);
+        return;
+      }
+    }
+    responseHeaders.set(key, value);
+  });
+
+  const isHttps = request.nextUrl.protocol === "https:";
+  const getSetCookie = (upstream.headers as Headers & { getSetCookie?: () => string[] }).getSetCookie;
+  const setCookies = typeof getSetCookie === "function" ? getSetCookie.call(upstream.headers) : [];
+  for (const cookie of setCookies) {
+    responseHeaders.append("set-cookie", rewriteSetCookie(cookie, isHttps));
+  }
+
+  const contentType = upstream.headers.get("content-type") || "";
+  if (contentType.includes("text/html")) {
+    const html = await upstream.text();
+    const rewritten = rewriteHtml(html, targetOrigin);
+    return new NextResponse(rewritten, {
+      status: upstream.status,
+      statusText: upstream.statusText,
+      headers: responseHeaders,
+    });
+  }
+
+  if (upstream.status === 204 || upstream.status === 205 || upstream.status === 304) {
+    return new NextResponse(null, {
+      status: upstream.status,
+      statusText: upstream.statusText,
+      headers: responseHeaders,
+    });
+  }
+
+  const buffer = await upstream.arrayBuffer();
+  return new NextResponse(buffer, {
+    status: upstream.status,
+    statusText: upstream.statusText,
+    headers: responseHeaders,
+  });
+}
+
+export async function GET(request: NextRequest, context: { params: Promise<{ path?: string[] }> }) {
+  return handleProxy(request, context);
+}
+
+export async function POST(request: NextRequest, context: { params: Promise<{ path?: string[] }> }) {
+  return handleProxy(request, context);
+}
+
+export async function PUT(request: NextRequest, context: { params: Promise<{ path?: string[] }> }) {
+  return handleProxy(request, context);
+}
+
+export async function PATCH(request: NextRequest, context: { params: Promise<{ path?: string[] }> }) {
+  return handleProxy(request, context);
+}
+
+export async function DELETE(request: NextRequest, context: { params: Promise<{ path?: string[] }> }) {
+  return handleProxy(request, context);
+}
+
+export async function OPTIONS(request: NextRequest, context: { params: Promise<{ path?: string[] }> }) {
+  return handleProxy(request, context);
+}
+
+export async function HEAD(request: NextRequest, context: { params: Promise<{ path?: string[] }> }) {
+  return handleProxy(request, context);
+}
