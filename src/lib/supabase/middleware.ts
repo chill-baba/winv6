@@ -1,6 +1,11 @@
 import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
-import { LOCAL_ADMIN_COOKIE, verifyLocalAdminToken } from "@/lib/admin-auth";
+import {
+  LOCAL_ADMIN_COOKIE,
+  PANEL_USER_COOKIE,
+  verifyLocalAdminToken,
+  verifyPanelUserToken,
+} from "@/lib/admin-auth";
 
 /**
  * Refreshes Supabase Auth session cookies and protects /admin & /api/admin routes.
@@ -25,7 +30,10 @@ export async function updateSession(request: NextRequest) {
   const localAdmin = await verifyLocalAdminToken(
     request.cookies.get(LOCAL_ADMIN_COOKIE)?.value
   );
-  if (localAdmin) {
+  const panelUser = !localAdmin
+    ? await verifyPanelUserToken(request.cookies.get(PANEL_USER_COOKIE)?.value)
+    : null;
+  if (localAdmin || panelUser) {
     if (isLoginRoute) {
       const redirectUrl = request.nextUrl.clone();
       redirectUrl.pathname = "/admin";
