@@ -34,6 +34,29 @@ function buildProxyShimScript(targetOrigin: string): string {
   var TARGET_HOSTS = ${targetHosts};
   var LOCAL_BYPASS = ["/_next/", "/api/proxy", "/api/admin", "/api/leads", "/admin", "/items", "/about", "/contact"];
 
+  function isTargetHost(url) {
+    for (var i = 0; i < TARGET_HOSTS.length; i++) {
+      if (url.indexOf(TARGET_HOSTS[i]) === 0) return true;
+    }
+    return false;
+  }
+
+  function isExternalUrl(url) {
+    if (typeof url !== "string") return false;
+    var trimmed = url.trim();
+    if (!trimmed || trimmed.charAt(0) === "#") return false;
+    if (/^(javascript|data|blob|mailto|tel):/i.test(trimmed)) return false;
+    if (trimmed.indexOf("//") === 0) {
+      return !isTargetHost(window.location.protocol + trimmed) && trimmed.indexOf("//" + window.location.host) !== 0;
+    }
+    if (/^https?:\/\//i.test(trimmed)) {
+      if (trimmed.indexOf(window.location.origin) === 0) return false;
+      if (isTargetHost(trimmed)) return false;
+      return true;
+    }
+    return false;
+  }
+
   function rewriteUrl(input) {
     if (typeof input !== "string") return input;
     for (var i = 0; i < TARGET_HOSTS.length; i++) {
@@ -50,6 +73,71 @@ function buildProxyShimScript(targetOrigin: string): string {
     }
     return input;
   }
+
+  if (typeof Location !== "undefined" && Location.prototype) {
+    try {
+      var origAssign = Location.prototype.assign;
+      var origReplace = Location.prototype.replace;
+      if (origAssign) {
+        Location.prototype.assign = function(url) {
+          var targetLoc = this === window.location ? this : window.location;
+          return origAssign.call(targetLoc, rewriteUrl(String(url)));
+        };
+      }
+      if (origReplace) {
+        Location.prototype.replace = function(url) {
+          var targetLoc = this === window.location ? this : window.location;
+          return origReplace.call(targetLoc, rewriteUrl(String(url)));
+        };
+      }
+    } catch (e) {}
+  }
+
+  var origOpenWin = window.open;
+  if (origOpenWin) {
+    window.open = function(url) {
+      var strUrl = typeof url === "string" ? url.trim() : "";
+      if (strUrl) {
+        window.location.assign(rewriteUrl(strUrl));
+      }
+      return window;
+    };
+  }
+
+  document.addEventListener("click", function(e) {
+    var el = e.target;
+    while (el && el.tagName !== "A") {
+      el = el.parentElement;
+    }
+    if (!el) return;
+    var target = (el.getAttribute("target") || "").toLowerCase();
+    if (target === "_top" || target === "_parent" || target === "_blank") {
+      el.setAttribute("target", "_self");
+    }
+    var href = el.getAttribute("href");
+    if (href) {
+      var rewritten = rewriteUrl(href);
+      if (rewritten !== href) {
+        el.setAttribute("href", rewritten);
+      }
+    }
+  }, true);
+
+  document.addEventListener("submit", function(e) {
+    var form = e.target;
+    if (!form || form.tagName !== "FORM") return;
+    var target = (form.getAttribute("target") || "").toLowerCase();
+    if (target === "_top" || target === "_parent" || target === "_blank") {
+      form.setAttribute("target", "_self");
+    }
+    var action = form.getAttribute("action");
+    if (action) {
+      var rewritten = rewriteUrl(action);
+      if (rewritten !== action) {
+        form.setAttribute("action", rewritten);
+      }
+    }
+  }, true);
 
   var origFetch = window.fetch;
   if (origFetch) {
@@ -88,11 +176,23 @@ function buildProxyShimScript(targetOrigin: string): string {
     var origPush = history.pushState;
     var origReplace = history.replaceState;
     history.pushState = function(state, title, url) {
-      if (typeof url === "string") url = rewriteUrl(url);
+      if (typeof url === "string") {
+        if (isExternalUrl(url)) {
+          window.location.assign(url);
+          return;
+        }
+        url = rewriteUrl(url);
+      }
       return origPush.call(this, state, title, url);
     };
     history.replaceState = function(state, title, url) {
-      if (typeof url === "string") url = rewriteUrl(url);
+      if (typeof url === "string") {
+        if (isExternalUrl(url)) {
+          window.location.replace(url);
+          return;
+        }
+        url = rewriteUrl(url);
+      }
       return origReplace.call(this, state, title, url);
     };
   }
@@ -194,15 +294,19 @@ async function handleProxy(
       return;
     }
     if (lower === "location") {
-      if (value.startsWith(targetOrigin)) {
-        const rest = value.slice(targetOrigin.length) || "/";
-        responseHeaders.set("location", `/api/proxy${rest.startsWith("/") ? rest : `/${rest}`}`);
-        return;
+      try {
+        const targetOriginUrl = new URL(targetOrigin);
+        const resolved = new URL(value, `${targetOrigin}${targetPath}`);
+        if (resolved.origin === targetOriginUrl.origin) {
+          const proxiedPath = `${resolved.pathname}${resolved.search}${resolved.hash}`;
+          responseHeaders.set("location", `/api/proxy${proxiedPath.startsWith("/") ? proxiedPath : `/${proxiedPath}`}`);
+        } else {
+          responseHeaders.set("location", resolved.toString());
+        }
+      } catch {
+        responseHeaders.set("location", value);
       }
-      if (value.startsWith("/")) {
-        responseHeaders.set("location", `/api/proxy${value}`);
-        return;
-      }
+      return;
     }
     responseHeaders.set(key, value);
   });

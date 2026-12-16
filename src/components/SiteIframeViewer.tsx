@@ -150,10 +150,14 @@ export default function SiteIframeViewer() {
 
   const handleIframeLoad = useCallback(() => {
     try {
+      const win = iframeRef.current?.contentWindow;
       const doc = iframeRef.current?.contentDocument;
+      if (!win || !doc || win.location.origin !== window.location.origin) {
+        return;
+      }
       attachListenersToDocument(doc);
     } catch {
-      // Cross-origin fallback: outer document listeners still capture events
+      // Cross-origin navigation stays sandboxed inside the iframe
     }
   }, [attachListenersToDocument]);
 
@@ -192,6 +196,7 @@ export default function SiteIframeViewer() {
         src="/api/proxy"
         title="Local Site Viewer"
         onLoad={handleIframeLoad}
+        sandbox="allow-forms allow-modals allow-same-origin allow-scripts allow-downloads"
         className="h-full w-full border-0 bg-white"
         allow="fullscreen; clipboard-read; clipboard-write"
       />
