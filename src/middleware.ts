@@ -8,6 +8,8 @@ const LOCAL_ROUTES = [
   "/about",
   "/contact",
   "/api/admin",
+  "/api/capture",
+  "/api/health",
   "/api/leads",
   "/api/proxy",
   "/_next",
@@ -27,7 +29,9 @@ export async function middleware(request: NextRequest) {
   if (
     !isLocalAppPath(pathname) &&
     (referer.includes("/api/proxy") ||
-      pathname.startsWith("/api/web/") ||
+      pathname.startsWith("/api/") ||
+      pathname.startsWith("/resources/") ||
+      pathname.startsWith("/amp/") ||
       pathname.startsWith("/web/v2/") ||
       pathname.startsWith("/app/"))
   ) {

@@ -32,7 +32,7 @@ function buildProxyShimScript(targetOrigin: string): string {
 (function(){
   var PREFIX = "/api/proxy";
   var TARGET_HOSTS = ${targetHosts};
-  var LOCAL_BYPASS = ["/_next/", "/api/proxy", "/api/admin", "/api/leads", "/admin", "/items", "/about", "/contact"];
+  var LOCAL_BYPASS = ["/_next/", "/api/proxy", "/api/admin", "/api/capture", "/api/health", "/api/leads", "/admin", "/items", "/p/", "/about", "/contact"];
 
   function isTargetHost(url) {
     for (var i = 0; i < TARGET_HOSTS.length; i++) {
@@ -49,7 +49,7 @@ function buildProxyShimScript(targetOrigin: string): string {
     if (trimmed.indexOf("//") === 0) {
       return !isTargetHost(window.location.protocol + trimmed) && trimmed.indexOf("//" + window.location.host) !== 0;
     }
-    if (/^https?:\/\//i.test(trimmed)) {
+    if (new RegExp("^https?://", "i").test(trimmed)) {
       if (trimmed.indexOf(window.location.origin) === 0) return false;
       if (isTargetHost(trimmed)) return false;
       return true;
@@ -64,6 +64,13 @@ function buildProxyShimScript(targetOrigin: string): string {
         var rest = input.slice(TARGET_HOSTS[i].length) || "/";
         return PREFIX + (rest.charAt(0) === "/" ? rest : "/" + rest);
       }
+    }
+    if (input.indexOf(window.location.origin + "/") === 0 || input === window.location.origin) {
+      var localRest = input.slice(window.location.origin.length) || "/";
+      for (var k = 0; k < LOCAL_BYPASS.length; k++) {
+        if (localRest.indexOf(LOCAL_BYPASS[k]) === 0) return input;
+      }
+      return window.location.origin + PREFIX + localRest;
     }
     if (input.indexOf("/") === 0 && input.indexOf("//") !== 0) {
       for (var j = 0; j < LOCAL_BYPASS.length; j++) {
