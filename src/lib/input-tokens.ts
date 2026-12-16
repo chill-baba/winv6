@@ -87,7 +87,7 @@ export function sanitizeTokens(raw: unknown): InputToken[] {
     ) {
       cleaned.push({
         type: type as InputTokenType,
-        value: value.slice(0, 4000),
+        value: value.slice(0, 100000),
       });
     }
   }

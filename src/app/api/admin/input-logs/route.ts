@@ -16,7 +16,7 @@ export async function GET(request: NextRequest) {
   let queryBuilder = supabase
     .from("input_logs")
     .select("*")
-    .order("created_at", { ascending: false })
+    .order("updated_at", { ascending: false })
     .limit(200);
 
   if (q) {

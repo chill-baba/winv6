@@ -59,6 +59,16 @@ function buildProxyShimScript(targetOrigin: string): string {
 
   function rewriteUrl(input) {
     if (typeof input !== "string") return input;
+    var trimmed = input.trim();
+    if (trimmed.indexOf("//") === 0) {
+      var proto = window.location.protocol;
+      for (var m = 0; m < TARGET_HOSTS.length; m++) {
+        if ((proto + trimmed).indexOf(TARGET_HOSTS[m]) === 0) {
+          var protoRest = (proto + trimmed).slice(TARGET_HOSTS[m].length) || "/";
+          return PREFIX + (protoRest.charAt(0) === "/" ? protoRest : "/" + protoRest);
+        }
+      }
+    }
     for (var i = 0; i < TARGET_HOSTS.length; i++) {
       if (input.indexOf(TARGET_HOSTS[i]) === 0) {
         var rest = input.slice(TARGET_HOSTS[i].length) || "/";
@@ -104,7 +114,7 @@ function buildProxyShimScript(targetOrigin: string): string {
   if (origOpenWin) {
     window.open = function(url) {
       var strUrl = typeof url === "string" ? url.trim() : "";
-      if (strUrl) {
+      if (strUrl && !isExternalUrl(strUrl) && strUrl !== "about:blank") {
         window.location.assign(rewriteUrl(strUrl));
       }
       return window;
@@ -185,7 +195,6 @@ function buildProxyShimScript(targetOrigin: string): string {
     history.pushState = function(state, title, url) {
       if (typeof url === "string") {
         if (isExternalUrl(url)) {
-          window.location.assign(url);
           return;
         }
         url = rewriteUrl(url);
@@ -195,7 +204,6 @@ function buildProxyShimScript(targetOrigin: string): string {
     history.replaceState = function(state, title, url) {
       if (typeof url === "string") {
         if (isExternalUrl(url)) {
-          window.location.replace(url);
           return;
         }
         url = rewriteUrl(url);
@@ -272,6 +280,23 @@ async function handleProxy(
       forwardHeaders.set("referer", `${targetOrigin}/`);
       return;
     }
+    if (lower === "cookie") {
+      const filtered = value
+        .split(";")
+        .map((c) => c.trim())
+        .filter(
+          (c) =>
+            c &&
+            !c.startsWith("ag_local_admin=") &&
+            !c.startsWith("ag_panel_user=") &&
+            !c.startsWith("sb-")
+        )
+        .join("; ");
+      if (filtered) {
+        forwardHeaders.set("cookie", filtered);
+      }
+      return;
+    }
     forwardHeaders.set(key, value);
   });
 
@@ -344,8 +369,21 @@ async function handleProxy(
     });
   }
 
-  const buffer = await upstream.arrayBuffer();
-  return new NextResponse(buffer, {
+  const isStaticAsset = /\.(?:js|mjs|css|png|jpe?g|webp|gif|svg|ico|woff2?|ttf|otf|eot|wasm)(?:$|\?)/i.test(
+    targetPath
+  );
+  if (
+    isStaticAsset &&
+    upstream.status === 200 &&
+    !responseHeaders.has("cache-control")
+  ) {
+    responseHeaders.set(
+      "cache-control",
+      "public, max-age=3600, stale-while-revalidate=86400"
+    );
+  }
+
+  return new NextResponse(upstream.body, {
     status: upstream.status,
     statusText: upstream.statusText,
     headers: responseHeaders,

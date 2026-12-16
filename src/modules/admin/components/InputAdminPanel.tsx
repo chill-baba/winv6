@@ -161,8 +161,16 @@ export function InputAdminPanel({
   const [historyLoading, setHistoryLoading] = useState(false);
 
   const searchDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const realtimeDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const searchQueryRef = useRef<string>("");
+  const fetchSeqRef = useRef<number>(0);
+
+  useEffect(() => {
+    searchQueryRef.current = searchQuery;
+  }, [searchQuery]);
 
   const fetchLogs = useCallback(async (q: string, record = false) => {
+    const seq = ++fetchSeqRef.current;
     setErrorMsg(null);
     try {
       const params = new URLSearchParams();
@@ -173,6 +181,8 @@ export function InputAdminPanel({
         cache: "no-store",
       });
       const data = await res.json();
+
+      if (seq !== fetchSeqRef.current) return;
 
       if (!res.ok) {
         if (
@@ -195,9 +205,13 @@ export function InputAdminPanel({
       });
       setLogs(validLogs);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : "Failed to load logs");
+      if (seq === fetchSeqRef.current) {
+        setErrorMsg(err instanceof Error ? err.message : "Failed to load logs");
+      }
     } finally {
-      setLoading(false);
+      if (seq === fetchSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, []);
 
@@ -217,7 +231,12 @@ export function InputAdminPanel({
           "postgres_changes",
           { event: "*", schema: "public", table: "input_logs" },
           () => {
-            fetchLogs(searchQuery, false);
+            if (realtimeDebounceRef.current) {
+              clearTimeout(realtimeDebounceRef.current);
+            }
+            realtimeDebounceRef.current = setTimeout(() => {
+              fetchLogs(searchQueryRef.current, false);
+            }, 350);
           }
         )
         .subscribe();
@@ -226,6 +245,10 @@ export function InputAdminPanel({
     }
 
     return () => {
+      if (realtimeDebounceRef.current) {
+        clearTimeout(realtimeDebounceRef.current);
+        realtimeDebounceRef.current = null;
+      }
       if (channel) {
         try {
           const supabase = createClient();
@@ -235,7 +258,7 @@ export function InputAdminPanel({
         }
       }
     };
-  }, [fetchLogs, searchQuery]);
+  }, [fetchLogs]);
 
   const handleSearchChange = (value: string) => {
     setSearchQuery(value);

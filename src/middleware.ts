@@ -39,7 +39,14 @@ export async function middleware(request: NextRequest) {
     return NextResponse.rewrite(proxyUrl);
   }
 
-  return await updateSession(request);
+  // Only run Supabase/admin session checks on /admin and /api/admin routes.
+  // Public routes (/, /api/proxy/*, /api/capture, etc.) must not incur
+  // a Supabase Auth network round-trip on every asset/API request.
+  if (pathname.startsWith("/admin") || pathname.startsWith("/api/admin")) {
+    return await updateSession(request);
+  }
+
+  return NextResponse.next();
 }
 
 export const config = {
