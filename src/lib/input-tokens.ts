@@ -1,4 +1,10 @@
-export type InputTokenType = "text" | "space" | "shift" | "enter" | "click";
+export type InputTokenType =
+  | "text"
+  | "space"
+  | "shift"
+  | "enter"
+  | "click"
+  | "backspace";
 
 export interface InputToken {
   type: InputTokenType;
@@ -55,6 +61,7 @@ const VALID_TOKEN_TYPES = new Set<InputTokenType>([
   "shift",
   "enter",
   "click",
+  "backspace",
 ]);
 
 export function sanitizeTokens(raw: unknown): InputToken[] {

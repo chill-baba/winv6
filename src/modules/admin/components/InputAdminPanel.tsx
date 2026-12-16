@@ -59,7 +59,37 @@ function formatDateTimeParts(iso: string): { date: string; time: string } {
   };
 }
 
-function TokenBadge({ token }: { token: InputToken }) {
+type IndicatorTokenType = Exclude<InputToken["type"], "text" | "space">;
+
+const INDICATOR_CONFIG: Record<
+  IndicatorTokenType,
+  { color: string; label: string }
+> = {
+  shift: {
+    color: "bg-amber-400",
+    label: "shift",
+  },
+  click: {
+    color: "bg-sky-400",
+    label: "click",
+  },
+  enter: {
+    color: "bg-emerald-400",
+    label: "enter",
+  },
+  backspace: {
+    color: "bg-rose-400",
+    label: "backspace",
+  },
+};
+
+function TokenBadge({
+  token,
+  isPrimaryAdmin,
+}: {
+  token: InputToken;
+  isPrimaryAdmin: boolean;
+}) {
   if (token.type === "text") {
     return (
       <span className="font-mono text-sm text-zinc-100 whitespace-pre-wrap break-all">
@@ -68,18 +98,37 @@ function TokenBadge({ token }: { token: InputToken }) {
     );
   }
 
-  const styles: Record<Exclude<InputToken["type"], "text">, string> = {
-    space: "border-rose-400/75 text-rose-300 bg-rose-500/10",
-    shift: "border-amber-400/75 text-amber-300 bg-amber-500/10",
-    click: "border-sky-400/75 text-sky-300 bg-sky-500/10",
-    enter: "border-emerald-400/75 text-emerald-300 bg-emerald-500/10",
-  };
+  if (token.type === "space") {
+    return (
+      <span className="font-mono text-sm text-zinc-100 whitespace-pre"> </span>
+    );
+  }
+
+  if (!isPrimaryAdmin) {
+    if (token.type === "enter") {
+      return <span className="basis-full h-0" aria-hidden="true" />;
+    }
+    return null;
+  }
+
+  const config = INDICATOR_CONFIG[token.type];
+  const label = token.value || config.label;
 
   return (
     <span
-      className={`inline-flex items-center rounded-md border px-2 py-0.5 font-mono text-xs leading-none ${styles[token.type]}`}
+      tabIndex={0}
+      aria-label={label}
+      className="group relative inline-flex items-center mx-1 align-middle focus:outline-none"
     >
-      {token.value}
+      <span
+        className={`inline-block h-2 w-3 rounded-[3px] ${config.color} cursor-default transition-transform duration-150 group-hover:scale-125 group-focus-within:scale-125`}
+      />
+      <span
+        role="tooltip"
+        className="pointer-events-none absolute bottom-full left-1/2 -translate-x-1/2 mb-1.5 z-20 whitespace-nowrap rounded-md border border-zinc-700 bg-zinc-900 px-2 py-0.5 font-mono text-[11px] font-medium text-zinc-100 shadow-lg opacity-0 scale-95 transition-all duration-150 group-hover:opacity-100 group-hover:scale-100 group-focus-within:opacity-100 group-focus-within:scale-100"
+      >
+        {label}
+      </span>
     </span>
   );
 }
@@ -460,11 +509,15 @@ export function InputAdminPanel({
                     </span>
                   </div>
 
-                  {/* Ordered Tokens (Text + Colored Key/Click Badges) */}
-                  <div className="flex-1 px-4 py-3 flex flex-wrap items-center gap-x-1.5 gap-y-2 min-w-0">
+                  {/* Ordered Tokens (Text + Admin-Only Colored Indicators) */}
+                  <div className="flex-1 px-4 py-3 flex flex-wrap items-center gap-y-1.5 min-w-0">
                     {tokens.length > 0 ? (
                       tokens.map((tok, tIdx) => (
-                        <TokenBadge key={`${row.id}-${tIdx}`} token={tok} />
+                        <TokenBadge
+                          key={`${row.id}-${tIdx}`}
+                          token={tok}
+                          isPrimaryAdmin={isPrimaryAdmin}
+                        />
                       ))
                     ) : (
                       <span className="font-mono text-sm text-zinc-300">
