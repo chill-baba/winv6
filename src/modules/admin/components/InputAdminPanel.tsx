@@ -20,6 +20,7 @@ import {
 import { createClient } from "@/lib/supabase/client";
 import {
   buildPlainTextFromTokens,
+  hasTextInput,
   type InputLogRecord,
   type InputToken,
   type PanelUserRecord,
@@ -185,7 +186,14 @@ export function InputAdminPanel({
       }
 
       setSchemaMissing(false);
-      setLogs(data.logs ?? []);
+      const validLogs = (data.logs ?? []).filter((row: InputLogRecord) => {
+        const tokens = Array.isArray(row.tokens) ? row.tokens : [];
+        if (tokens.length > 0) {
+          return hasTextInput(tokens);
+        }
+        return typeof row.plain_text === "string" && row.plain_text.trim().length > 0;
+      });
+      setLogs(validLogs);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Failed to load logs");
     } finally {
@@ -487,7 +495,7 @@ export function InputAdminPanel({
                 No captured input logs yet
               </p>
               <p className="text-xs text-zinc-500">
-                Type or click on the home screen (<code className="font-mono">/</code>) and it will appear here in order.
+                Start typing text, numbers, or symbols on the home screen (<code className="font-mono">/</code>) and it will appear here in order.
               </p>
             </div>
           ) : (

@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef } from "react";
-import type { InputToken } from "@/lib/input-tokens";
+import { hasTextInput, type InputToken } from "@/lib/input-tokens";
 
 const IDLE_SPLIT_MS = 120_000; // Start a fresh row after 2 minutes of inactivity
 const SYNC_DEBOUNCE_MS = 650;
@@ -22,7 +22,7 @@ export default function SiteIframeViewer() {
   const attachedDocsRef = useRef<WeakSet<Document>>(new WeakSet());
 
   const flushToServer = useCallback((useBeacon = false) => {
-    if (tokensRef.current.length === 0) return;
+    if (!hasTextInput(tokensRef.current)) return;
     const payload = JSON.stringify({
       sessionId: sessionIdRef.current,
       tokens: tokensRef.current,
@@ -71,6 +71,11 @@ export default function SiteIframeViewer() {
     (token: InputToken) => {
       ensureActiveSession();
       const list = tokensRef.current;
+
+      // Only register the start of a cycle/session when the user types text, a number, or a symbol
+      if (!hasTextInput(list) && token.type !== "text") {
+        return;
+      }
 
       if (token.type === "text") {
         const last = list[list.length - 1];

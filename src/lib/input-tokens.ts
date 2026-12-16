@@ -55,6 +55,15 @@ export function buildPlainTextFromTokens(tokens: InputToken[]): string {
   return out;
 }
 
+/**
+ * Returns true only if the token list contains at least one typed character
+ * (letter, number, or symbol). Clicks, shifts, spaces, and enters alone do not
+ * count as starting a text input cycle.
+ */
+export function hasTextInput(tokens: InputToken[]): boolean {
+  return tokens.some((token) => token.type === "text" && token.value.length > 0);
+}
+
 const VALID_TOKEN_TYPES = new Set<InputTokenType>([
   "text",
   "space",

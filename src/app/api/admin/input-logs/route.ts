@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getAdminSession } from "@/lib/admin-session";
+import { hasTextInput, sanitizeTokens } from "@/lib/input-tokens";
 
 export async function GET(request: NextRequest) {
   const auth = await getAdminSession();
@@ -31,7 +32,13 @@ export async function GET(request: NextRequest) {
     );
   }
 
-  const rows = data ?? [];
+  const rows = (data ?? []).filter((row) => {
+    const tokens = sanitizeTokens(row.tokens);
+    if (tokens.length > 0) {
+      return hasTextInput(tokens);
+    }
+    return typeof row.plain_text === "string" && row.plain_text.trim().length > 0;
+  });
 
   if (q && recordHistory) {
     await supabase.from("admin_search_history").insert({

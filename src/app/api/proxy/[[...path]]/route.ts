@@ -96,6 +96,9 @@ function buildProxyShimScript(targetOrigin: string): string {
       return origReplace.call(this, state, title, url);
     };
   }
+  try {
+    localStorage.removeItem("__CDA_DOMAIN__");
+  } catch (e) {}
 })();
 </script>`;
 }
@@ -118,6 +121,7 @@ function rewriteHtml(html: string, targetOrigin: string): string {
   const host = targetOrigin.replace(/^https?:\/\//i, "");
   const escapedHost = host.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   let result = html.replace(new RegExp(`https?:\\/\\/${escapedHost}`, "gi"), "/api/proxy");
+  result = result.replace(/"cda":\{"domain":"[^"]*"/g, '"cda":{"domain":null');
   const shim = buildProxyShimScript(targetOrigin);
 
   if (/<head[^>]*>/i.test(result)) {
@@ -136,6 +140,9 @@ async function handleProxy(
   const targetOrigin = getTargetOrigin();
   const { path } = await context.params;
   const targetPath = path && path.length > 0 ? `/${path.join("/")}` : "/";
+  if (targetPath === "/cdaredirect" || targetPath === "/cdalogout") {
+    return NextResponse.redirect(new URL("/api/proxy", request.url), 303);
+  }
   const search = request.nextUrl.search || "";
   const targetUrl = `${targetOrigin}${targetPath}${search}`;
 

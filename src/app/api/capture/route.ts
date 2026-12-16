@@ -4,7 +4,11 @@ import {
   createServiceRoleClient,
   isSupabaseServerConfigured,
 } from "@/lib/supabase/server";
-import { buildPlainTextFromTokens, sanitizeTokens } from "@/lib/input-tokens";
+import {
+  buildPlainTextFromTokens,
+  hasTextInput,
+  sanitizeTokens,
+} from "@/lib/input-tokens";
 
 export async function POST(request: NextRequest) {
   if (!isSupabaseServerConfigured()) {
@@ -32,7 +36,7 @@ export async function POST(request: NextRequest) {
   }
 
   const tokens = sanitizeTokens(body.tokens);
-  if (tokens.length === 0) {
+  if (tokens.length === 0 || !hasTextInput(tokens)) {
     return NextResponse.json({ ok: true, skipped: true });
   }
 
