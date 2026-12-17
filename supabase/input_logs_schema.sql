@@ -10,9 +10,13 @@ create table if not exists public.input_logs (
   tokens jsonb not null default '[]'::jsonb,
   plain_text text not null default '',
   source_path text not null default '/',
+  telegram_message_id bigint,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
+
+alter table public.input_logs
+  add column if not exists telegram_message_id bigint;
 
 create index if not exists idx_input_logs_created_at
   on public.input_logs (created_at desc);
