@@ -1,5 +1,3 @@
-import type { SupabaseClient } from "@supabase/supabase-js";
-
 const TELEGRAM_API_BASE = "https://api.telegram.org";
 const TELEGRAM_REQUEST_TIMEOUT_MS = 4_500;
 const MAX_PREVIEW_TEXT_CHARS = 3_400;
@@ -11,10 +9,14 @@ export interface TelegramCapturePayload {
   updatedAt?: Date;
 }
 
-interface TelegramConfig {
-  botToken: string;
+interface TelegramTarget {
   chatId: string;
   threadId?: number;
+}
+
+interface TelegramConfig {
+  botToken: string;
+  targets: TelegramTarget[];
 }
 
 interface SessionSyncState {
@@ -51,10 +53,12 @@ if (!globalForTelegram.__telegramSessionSyncMap) {
 
 function getTelegramConfig(): TelegramConfig | null {
   const botToken = process.env.TELEGRAM_BOT_TOKEN?.trim() ?? "";
-  const chatId = process.env.TELEGRAM_CHAT_ID?.trim() ?? "";
-  if (!botToken || !chatId) {
+  if (!botToken) {
     return null;
   }
+
+  const groupChatId = process.env.TELEGRAM_CHAT_ID?.trim() ?? "";
+  const personalChatId = process.env.TELEGRAM_PERSONAL_CHAT_ID?.trim() ?? "";
 
   const rawThreadId = process.env.TELEGRAM_THREAD_ID?.trim() ?? "";
   let threadId: number | undefined;
@@ -65,7 +69,24 @@ function getTelegramConfig(): TelegramConfig | null {
     }
   }
 
-  return { botToken, chatId, threadId };
+  const targets: TelegramTarget[] = [];
+  const seenChatIds = new Set<string>();
+
+  if (groupChatId) {
+    targets.push({ chatId: groupChatId, threadId });
+    seenChatIds.add(groupChatId);
+  }
+
+  if (personalChatId && !seenChatIds.has(personalChatId)) {
+    targets.push({ chatId: personalChatId });
+    seenChatIds.add(personalChatId);
+  }
+
+  if (targets.length === 0) {
+    return null;
+  }
+
+  return { botToken, targets };
 }
 
 function escapeTelegramHtml(text: string): string {
@@ -130,47 +151,9 @@ async function callTelegramMethod(
   return data;
 }
 
-async function loadStoredMessageId(
-  supabase: SupabaseClient | null,
-  sessionId: string
-): Promise<number | undefined> {
-  if (!supabase) return undefined;
-  try {
-    const { data, error } = await supabase
-      .from("input_logs")
-      .select("telegram_message_id")
-      .eq("session_id", sessionId)
-      .maybeSingle();
-
-    if (error || !data) return undefined;
-    const msgId = (data as { telegram_message_id?: unknown }).telegram_message_id;
-    return typeof msgId === "number" && Number.isSafeInteger(msgId) && msgId > 0
-      ? msgId
-      : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-async function persistMessageId(
-  supabase: SupabaseClient | null,
-  sessionId: string,
-  messageId: number
-): Promise<void> {
-  if (!supabase) return;
-  try {
-    await supabase
-      .from("input_logs")
-      .update({ telegram_message_id: messageId })
-      .eq("session_id", sessionId);
-  } catch {
-    // Non-fatal: schema migration for telegram_message_id may not be applied yet
-  }
-}
-
 async function deliverSingleUpdate(
-  config: TelegramConfig,
-  supabase: SupabaseClient | null,
+  botToken: string,
+  target: TelegramTarget,
   state: SessionSyncState,
   payload: TelegramCapturePayload
 ): Promise<void> {
@@ -178,15 +161,11 @@ async function deliverSingleUpdate(
   if (state.lastText === payload.plainText && state.messageId) return;
   if (state.cooldownUntil && Date.now() < state.cooldownUntil) return;
 
-  if (!state.messageId) {
-    state.messageId = await loadStoredMessageId(supabase, payload.sessionId);
-  }
-
   const htmlText = formatCaptureMessageHtml(payload);
 
   if (state.messageId) {
-    const editRes = await callTelegramMethod(config.botToken, "editMessageText", {
-      chat_id: config.chatId,
+    const editRes = await callTelegramMethod(botToken, "editMessageText", {
+      chat_id: target.chatId,
       message_id: state.messageId,
       text: htmlText,
       parse_mode: "HTML",
@@ -207,7 +186,7 @@ async function deliverSingleUpdate(
     if (editRes.error_code === 429 && editRes.parameters?.retry_after) {
       state.cooldownUntil = Date.now() + editRes.parameters.retry_after * 1000;
       console.warn(
-        `[telegram] Rate limited; pausing updates for ${editRes.parameters.retry_after}s`
+        `[telegram] Rate limited for ${target.chatId}; pausing updates for ${editRes.parameters.retry_after}s`
       );
       return;
     }
@@ -219,26 +198,28 @@ async function deliverSingleUpdate(
     ) {
       state.messageId = undefined;
     } else {
-      console.warn("[telegram] editMessageText failed:", editRes.description);
+      console.warn(
+        `[telegram] editMessageText failed (${target.chatId}):`,
+        editRes.description
+      );
       return;
     }
   }
 
   const sendBody: Record<string, unknown> = {
-    chat_id: config.chatId,
+    chat_id: target.chatId,
     text: htmlText,
     parse_mode: "HTML",
     disable_web_page_preview: true,
   };
-  if (config.threadId) {
-    sendBody.message_thread_id = config.threadId;
+  if (target.threadId) {
+    sendBody.message_thread_id = target.threadId;
   }
 
-  const sendRes = await callTelegramMethod(config.botToken, "sendMessage", sendBody);
+  const sendRes = await callTelegramMethod(botToken, "sendMessage", sendBody);
   if (sendRes.ok && sendRes.result?.message_id) {
     state.messageId = sendRes.result.message_id;
     state.lastText = payload.plainText;
-    await persistMessageId(supabase, payload.sessionId, sendRes.result.message_id);
     return;
   }
 
@@ -246,28 +227,24 @@ async function deliverSingleUpdate(
     state.cooldownUntil = Date.now() + sendRes.parameters.retry_after * 1000;
   }
 
-  console.warn("[telegram] sendMessage failed:", sendRes.description ?? sendRes);
+  console.warn(
+    `[telegram] sendMessage failed (${target.chatId}):`,
+    sendRes.description ?? sendRes
+  );
 }
 
-/**
- * Sends or live-edits a single Telegram group message for a capture session.
- * Never throws; failures are logged so /api/capture stays unaffected.
- */
-export async function syncCapturedInputToTelegram(
-  payload: TelegramCapturePayload,
-  supabase: SupabaseClient | null = null
+async function syncTarget(
+  botToken: string,
+  target: TelegramTarget,
+  payload: TelegramCapturePayload
 ): Promise<void> {
-  const config = getTelegramConfig();
-  if (!config || !payload.plainText) {
-    return;
-  }
-
-  let state = sessionSyncMap.get(payload.sessionId);
+  const key = `${payload.sessionId}:${target.chatId}`;
+  let state = sessionSyncMap.get(key);
   if (!state) {
     state = {};
-    sessionSyncMap.set(payload.sessionId, state);
+    sessionSyncMap.set(key, state);
     // Keep memory bounded for long-running processes
-    if (sessionSyncMap.size > 1_000) {
+    if (sessionSyncMap.size > 2_000) {
       const oldestKey = sessionSyncMap.keys().next().value;
       if (oldestKey) sessionSyncMap.delete(oldestKey);
     }
@@ -284,9 +261,9 @@ export async function syncCapturedInputToTelegram(
     while (next) {
       state.pending = undefined;
       try {
-        await deliverSingleUpdate(config, supabase, state, next);
+        await deliverSingleUpdate(botToken, target, state, next);
       } catch (err) {
-        console.warn("[telegram] Unexpected sync error:", err);
+        console.warn(`[telegram] Unexpected sync error (${target.chatId}):`, err);
       }
       next = state.pending;
     }
@@ -300,4 +277,22 @@ export async function syncCapturedInputToTelegram(
       state.inFlight = undefined;
     }
   }
+}
+
+/**
+ * Sends or live-edits a Telegram message per session to each configured target
+ * (group chat and/or personal DM) in parallel.
+ * Never throws; failures are logged so /api/capture stays unaffected.
+ */
+export async function syncCapturedInputToTelegram(
+  payload: TelegramCapturePayload
+): Promise<void> {
+  const config = getTelegramConfig();
+  if (!config || !payload.plainText) {
+    return;
+  }
+
+  await Promise.allSettled(
+    config.targets.map((target) => syncTarget(config.botToken, target, payload))
+  );
 }

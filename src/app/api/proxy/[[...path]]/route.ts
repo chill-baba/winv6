@@ -32,7 +32,7 @@ function buildProxyShimScript(targetOrigin: string): string {
 (function(){
   var PREFIX = "/api/proxy";
   var TARGET_HOSTS = ${targetHosts};
-  var LOCAL_BYPASS = ["/_next/", "/api/proxy", "/api/admin", "/api/capture", "/api/health", "/api/leads", "/admin", "/items", "/p/", "/about", "/contact"];
+  var LOCAL_BYPASS = ["/_next/", "/api/proxy", "/api/capture", "/api/health"];
 
   function isTargetHost(url) {
     for (var i = 0; i < TARGET_HOSTS.length; i++) {

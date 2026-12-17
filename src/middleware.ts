@@ -1,16 +1,8 @@
 import { NextResponse, type NextRequest } from "next/server";
-import { updateSession } from "@/lib/supabase/middleware";
 
 const LOCAL_ROUTES = [
-  "/admin",
-  "/items",
-  "/p",
-  "/about",
-  "/contact",
-  "/api/admin",
   "/api/capture",
   "/api/health",
-  "/api/leads",
   "/api/proxy",
   "/_next",
 ];
@@ -22,7 +14,7 @@ function isLocalAppPath(pathname: string): boolean {
   );
 }
 
-export async function middleware(request: NextRequest) {
+export function middleware(request: NextRequest) {
   const { pathname, search } = request.nextUrl;
   const referer = request.headers.get("referer") || "";
 
@@ -39,20 +31,13 @@ export async function middleware(request: NextRequest) {
     return NextResponse.rewrite(proxyUrl);
   }
 
-  // Only run Supabase/admin session checks on /admin and /api/admin routes.
-  // Public routes (/, /api/proxy/*, /api/capture, etc.) must not incur
-  // a Supabase Auth network round-trip on every asset/API request.
-  if (pathname.startsWith("/admin") || pathname.startsWith("/api/admin")) {
-    return await updateSession(request);
-  }
-
   return NextResponse.next();
 }
 
 export const config = {
   matcher: [
     /*
-     * Run on /admin/* and /api/admin/* plus standard pages,
+     * Run on standard pages and API routes,
      * excluding Next.js internals and static assets.
      */
     "/((?!_next/static|_next/image|favicon.ico).*)",

@@ -11,32 +11,6 @@ export interface InputToken {
   value: string;
 }
 
-export interface InputLogRecord {
-  id: string;
-  session_id: string;
-  tokens: InputToken[];
-  plain_text: string;
-  source_path: string;
-  created_at: string;
-  updated_at: string;
-}
-
-export interface PanelUserRecord {
-  id: string;
-  user_id: string;
-  role: string;
-  created_by: string;
-  created_at: string;
-}
-
-export interface SearchHistoryRecord {
-  id: string;
-  query: string;
-  searched_by: string;
-  result_count: number;
-  created_at: string;
-}
-
 /**
  * Reconstructs only the typed text, numbers, symbols, spaces, and newlines
  * in their exact chronological order (excluding modifier/action tags like shift/click).
