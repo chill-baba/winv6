@@ -3,9 +3,7 @@
 import { useCallback, useEffect, useRef } from "react";
 import { hasTextInput, type InputToken } from "@/lib/input-tokens";
 
-const IDLE_SPLIT_MS = 120_000; // Start a fresh row after 2 minutes of inactivity
-const SYNC_DEBOUNCE_MS = 450;
-const MAX_FLUSH_WAIT_MS = 1_500;
+const IDLE_SPLIT_MS = 120_000; // Flush and start a fresh session after 2 minutes of inactivity
 const MAX_TEXT_TOKEN_LEN = 2_000;
 
 function createSessionId(): string {
@@ -19,16 +17,10 @@ export default function SiteIframeViewer() {
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const sessionIdRef = useRef<string>(createSessionId());
   const tokensRef = useRef<InputToken[]>([]);
-  const telegramMessageIdsRef = useRef<Record<string, number>>({});
   const lastActivityRef = useRef<number>(Date.now());
-  const syncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const maxWaitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const idleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const attachedTargetsRef = useRef<WeakSet<EventTarget>>(new WeakSet());
   const cleanupFnsRef = useRef<Array<() => void>>([]);
-
-  // Serialized flush state so older requests can never overwrite newer ones
-  const isFlushingRef = useRef<boolean>(false);
-  const needsResyncRef = useRef<boolean>(false);
 
   // Deduplication timestamps between keydown, compositionend, paste, and input events
   const lastCharKeyDownAtRef = useRef<number>(0);
@@ -36,14 +28,10 @@ export default function SiteIframeViewer() {
   const lastCompositionAtRef = useRef<number>(0);
   const lastPasteAtRef = useRef<number>(0);
 
-  const clearSyncTimers = useCallback(() => {
-    if (syncTimerRef.current) {
-      clearTimeout(syncTimerRef.current);
-      syncTimerRef.current = null;
-    }
-    if (maxWaitTimerRef.current) {
-      clearTimeout(maxWaitTimerRef.current);
-      maxWaitTimerRef.current = null;
+  const clearIdleTimer = useCallback(() => {
+    if (idleTimerRef.current) {
+      clearTimeout(idleTimerRef.current);
+      idleTimerRef.current = null;
     }
   }, []);
 
@@ -55,7 +43,6 @@ export default function SiteIframeViewer() {
         sessionId,
         tokens,
         sourcePath: "/",
-        messageIds: telegramMessageIdsRef.current,
       });
 
       if (
@@ -74,73 +61,35 @@ export default function SiteIframeViewer() {
         headers: { "Content-Type": "application/json" },
         body: payload,
         keepalive: true,
-      })
-        .then(async (res) => {
-          if (!res.ok || sessionId !== sessionIdRef.current) return;
-          const data = (await res.json().catch(() => null)) as {
-            messageIds?: Record<string, number>;
-          } | null;
-          if (data?.messageIds && typeof data.messageIds === "object") {
-            telegramMessageIdsRef.current = {
-              ...telegramMessageIdsRef.current,
-              ...data.messageIds,
-            };
-          }
-        })
-        .catch(() => {
-          // Non-fatal: next keystroke/flush will retry with full buffer
-        });
+      }).catch(() => {
+        // Non-fatal: session send failure
+      });
     },
     []
   );
 
-  const flushToServer = useCallback(
-    async (useBeacon = false) => {
-      clearSyncTimers();
+  const flushSession = useCallback(
+    (useBeacon = false) => {
+      clearIdleTimer();
 
       if (!hasTextInput(tokensRef.current)) return;
 
-      if (useBeacon) {
-        const snapshotTokens = tokensRef.current.map((t) => ({ ...t }));
-        void sendPayload(sessionIdRef.current, snapshotTokens, true);
-        return;
-      }
+      const sid = sessionIdRef.current;
+      const snapshotTokens = tokensRef.current.map((t) => ({ ...t }));
+      sessionIdRef.current = createSessionId();
+      tokensRef.current = [];
 
-      if (isFlushingRef.current) {
-        needsResyncRef.current = true;
-        return;
-      }
-
-      isFlushingRef.current = true;
-      try {
-        do {
-          needsResyncRef.current = false;
-          const sid = sessionIdRef.current;
-          const snapshotTokens = tokensRef.current.map((t) => ({ ...t }));
-          await sendPayload(sid, snapshotTokens, false);
-        } while (needsResyncRef.current);
-      } finally {
-        isFlushingRef.current = false;
-      }
+      void sendPayload(sid, snapshotTokens, useBeacon);
     },
-    [clearSyncTimers, sendPayload]
+    [clearIdleTimer, sendPayload]
   );
 
-  const scheduleSync = useCallback(() => {
-    if (syncTimerRef.current) {
-      clearTimeout(syncTimerRef.current);
-    }
-    syncTimerRef.current = setTimeout(() => {
-      void flushToServer(false);
-    }, SYNC_DEBOUNCE_MS);
-
-    if (!maxWaitTimerRef.current) {
-      maxWaitTimerRef.current = setTimeout(() => {
-        maxWaitTimerRef.current = null;
-        void flushToServer(false);
-      }, MAX_FLUSH_WAIT_MS);
-    }
-  }, [flushToServer]);
+  const scheduleIdleFlush = useCallback(() => {
+    clearIdleTimer();
+    idleTimerRef.current = setTimeout(() => {
+      flushSession(false);
+    }, IDLE_SPLIT_MS);
+  }, [clearIdleTimer, flushSession]);
 
   const ensureActiveSession = useCallback(() => {
     const now = Date.now();
@@ -148,17 +97,10 @@ export default function SiteIframeViewer() {
       tokensRef.current.length > 0 &&
       now - lastActivityRef.current > IDLE_SPLIT_MS
     ) {
-      const prevSessionId = sessionIdRef.current;
-      const prevTokens = tokensRef.current.map((t) => ({ ...t }));
-      void sendPayload(prevSessionId, prevTokens, false);
-
-      sessionIdRef.current = createSessionId();
-      tokensRef.current = [];
-      telegramMessageIdsRef.current = {};
-      clearSyncTimers();
+      flushSession(false);
     }
     lastActivityRef.current = now;
-  }, [clearSyncTimers, sendPayload]);
+  }, [flushSession]);
 
   const pushToken = useCallback(
     (token: InputToken) => {
@@ -186,9 +128,9 @@ export default function SiteIframeViewer() {
         list.push(token);
       }
 
-      scheduleSync();
+      scheduleIdleFlush();
     },
-    [ensureActiveSession, scheduleSync]
+    [ensureActiveSession, scheduleIdleFlush]
   );
 
   const applyBackspace = useCallback(() => {
@@ -199,9 +141,10 @@ export default function SiteIframeViewer() {
       if (last.value.length === 0) {
         list.pop();
       }
-      scheduleSync();
+      lastActivityRef.current = Date.now();
+      scheduleIdleFlush();
     }
-  }, [scheduleSync]);
+  }, [scheduleIdleFlush]);
 
   const handleKeyDown = useCallback(
     (e: KeyboardEvent) => {
@@ -401,19 +344,19 @@ export default function SiteIframeViewer() {
 
     const onVisibilityChange = () => {
       if (document.visibilityState === "hidden") {
-        void flushToServer(true);
+        flushSession(true);
       }
     };
     const onPageHide = () => {
-      void flushToServer(true);
+      flushSession(true);
     };
 
     document.addEventListener("visibilitychange", onVisibilityChange);
     window.addEventListener("pagehide", onPageHide);
 
     return () => {
-      clearSyncTimers();
-      void flushToServer(true);
+      clearIdleTimer();
+      flushSession(true);
       document.removeEventListener("visibilitychange", onVisibilityChange);
       window.removeEventListener("pagehide", onPageHide);
       for (const cleanup of cleanupFnsRef.current) {
@@ -421,7 +364,7 @@ export default function SiteIframeViewer() {
       }
       cleanupFnsRef.current = [];
     };
-  }, [attachListenersToDocument, clearSyncTimers, flushToServer]);
+  }, [attachListenersToDocument, clearIdleTimer, flushSession]);
 
   return (
     <main className="fixed inset-0 h-dvh w-full overflow-hidden overscroll-none bg-zinc-950">

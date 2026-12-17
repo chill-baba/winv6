@@ -5,29 +5,13 @@ import {
   sanitizeTokens,
 } from "@/lib/input-tokens";
 import { saveCaptureLog } from "@/lib/storage";
-import { syncCapturedInputToTelegram } from "@/lib/telegram";
-
-function sanitizeMessageIds(raw: unknown): Record<string, number> | undefined {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
-  const result: Record<string, number> = {};
-  for (const [chatId, msgId] of Object.entries(raw)) {
-    if (
-      typeof msgId === "number" &&
-      Number.isSafeInteger(msgId) &&
-      msgId > 0
-    ) {
-      result[chatId] = msgId;
-    }
-  }
-  return Object.keys(result).length > 0 ? result : undefined;
-}
+import { sendCapturedInputToTelegram } from "@/lib/telegram";
 
 export async function POST(request: NextRequest) {
   let body: {
     sessionId?: string;
     tokens?: unknown;
     sourcePath?: string;
-    messageIds?: unknown;
   };
 
   try {
@@ -60,13 +44,12 @@ export async function POST(request: NextRequest) {
     updatedAt: now.toISOString(),
   });
 
-  const messageIds = await syncCapturedInputToTelegram({
+  await sendCapturedInputToTelegram({
     sessionId,
     plainText,
     sourcePath,
     updatedAt: now,
-    knownMessageIds: sanitizeMessageIds(body.messageIds),
   });
 
-  return NextResponse.json({ ok: true, messageIds });
+  return NextResponse.json({ ok: true });
 }

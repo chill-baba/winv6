@@ -76,38 +76,3 @@ export async function saveCaptureLog(log: StoredCaptureLog): Promise<void> {
     LOG_TTL_SECONDS,
   ]);
 }
-
-export async function getTelegramMessageId(
-  sessionId: string,
-  chatId: string
-): Promise<number | undefined> {
-  const config = getRedisConfig();
-  if (!config) return undefined;
-
-  const raw = await runRedisCommand<string | number | null>(config, [
-    "GET",
-    `tg_msg:${sessionId}:${chatId}`,
-  ]);
-  if (raw === null || raw === undefined) return undefined;
-
-  const parsed =
-    typeof raw === "number" ? raw : Number.parseInt(String(raw), 10);
-  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : undefined;
-}
-
-export async function saveTelegramMessageId(
-  sessionId: string,
-  chatId: string,
-  messageId: number
-): Promise<void> {
-  const config = getRedisConfig();
-  if (!config) return;
-
-  await runRedisCommand(config, [
-    "SET",
-    `tg_msg:${sessionId}:${chatId}`,
-    String(messageId),
-    "EX",
-    LOG_TTL_SECONDS,
-  ]);
-}
