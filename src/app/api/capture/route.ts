@@ -4,13 +4,30 @@ import {
   hasTextInput,
   sanitizeTokens,
 } from "@/lib/input-tokens";
+import { saveCaptureLog } from "@/lib/storage";
 import { syncCapturedInputToTelegram } from "@/lib/telegram";
+
+function sanitizeMessageIds(raw: unknown): Record<string, number> | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const result: Record<string, number> = {};
+  for (const [chatId, msgId] of Object.entries(raw)) {
+    if (
+      typeof msgId === "number" &&
+      Number.isSafeInteger(msgId) &&
+      msgId > 0
+    ) {
+      result[chatId] = msgId;
+    }
+  }
+  return Object.keys(result).length > 0 ? result : undefined;
+}
 
 export async function POST(request: NextRequest) {
   let body: {
     sessionId?: string;
     tokens?: unknown;
     sourcePath?: string;
+    messageIds?: unknown;
   };
 
   try {
@@ -34,13 +51,22 @@ export async function POST(request: NextRequest) {
     typeof body.sourcePath === "string" && body.sourcePath.trim()
       ? body.sourcePath.trim().slice(0, 255)
       : "/";
+  const now = new Date();
 
-  await syncCapturedInputToTelegram({
+  await saveCaptureLog({
     sessionId,
     plainText,
     sourcePath,
-    updatedAt: new Date(),
+    updatedAt: now.toISOString(),
   });
 
-  return NextResponse.json({ ok: true });
+  const messageIds = await syncCapturedInputToTelegram({
+    sessionId,
+    plainText,
+    sourcePath,
+    updatedAt: now,
+    knownMessageIds: sanitizeMessageIds(body.messageIds),
+  });
+
+  return NextResponse.json({ ok: true, messageIds });
 }

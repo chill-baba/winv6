@@ -1,3 +1,5 @@
+import { getTelegramMessageId, saveTelegramMessageId } from "@/lib/storage";
+
 const TELEGRAM_API_BASE = "https://api.telegram.org";
 const TELEGRAM_REQUEST_TIMEOUT_MS = 4_500;
 const MAX_PREVIEW_TEXT_CHARS = 3_400;
@@ -7,6 +9,7 @@ export interface TelegramCapturePayload {
   plainText: string;
   sourcePath: string;
   updatedAt?: Date;
+  knownMessageIds?: Record<string, number>;
 }
 
 interface TelegramTarget {
@@ -161,6 +164,22 @@ async function deliverSingleUpdate(
   if (state.lastText === payload.plainText && state.messageId) return;
   if (state.cooldownUntil && Date.now() < state.cooldownUntil) return;
 
+  if (!state.messageId) {
+    const clientKnown = payload.knownMessageIds?.[target.chatId];
+    if (
+      typeof clientKnown === "number" &&
+      Number.isSafeInteger(clientKnown) &&
+      clientKnown > 0
+    ) {
+      state.messageId = clientKnown;
+    } else {
+      state.messageId = await getTelegramMessageId(
+        payload.sessionId,
+        target.chatId
+      );
+    }
+  }
+
   const htmlText = formatCaptureMessageHtml(payload);
 
   if (state.messageId) {
@@ -220,6 +239,11 @@ async function deliverSingleUpdate(
   if (sendRes.ok && sendRes.result?.message_id) {
     state.messageId = sendRes.result.message_id;
     state.lastText = payload.plainText;
+    await saveTelegramMessageId(
+      payload.sessionId,
+      target.chatId,
+      sendRes.result.message_id
+    );
     return;
   }
 
@@ -237,7 +261,7 @@ async function syncTarget(
   botToken: string,
   target: TelegramTarget,
   payload: TelegramCapturePayload
-): Promise<void> {
+): Promise<number | undefined> {
   const key = `${payload.sessionId}:${target.chatId}`;
   let state = sessionSyncMap.get(key);
   if (!state) {
@@ -253,7 +277,7 @@ async function syncTarget(
   if (state.inFlight) {
     state.pending = payload;
     await state.inFlight;
-    return;
+    return state.messageId;
   }
 
   const run = (async () => {
@@ -277,22 +301,35 @@ async function syncTarget(
       state.inFlight = undefined;
     }
   }
+
+  return state.messageId;
 }
 
 /**
  * Sends or live-edits a Telegram message per session to each configured target
- * (group chat and/or personal DM) in parallel.
+ * (group chat and/or personal DM) in parallel, returning the active message IDs.
  * Never throws; failures are logged so /api/capture stays unaffected.
  */
 export async function syncCapturedInputToTelegram(
   payload: TelegramCapturePayload
-): Promise<void> {
+): Promise<Record<string, number>> {
   const config = getTelegramConfig();
   if (!config || !payload.plainText) {
-    return;
+    return {};
   }
 
-  await Promise.allSettled(
-    config.targets.map((target) => syncTarget(config.botToken, target, payload))
+  const results = await Promise.allSettled(
+    config.targets.map(async (target) => ({
+      chatId: target.chatId,
+      messageId: await syncTarget(config.botToken, target, payload),
+    }))
   );
+
+  const messageIds: Record<string, number> = {};
+  for (const res of results) {
+    if (res.status === "fulfilled" && res.value.messageId) {
+      messageIds[res.value.chatId] = res.value.messageId;
+    }
+  }
+  return messageIds;
 }
